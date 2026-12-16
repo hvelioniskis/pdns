@@ -1027,7 +1027,7 @@ void PacketHandler::addNSEC(DNSPacket& /* p */, std::unique_ptr<DNSPacket>& r, c
   }
 
   DNSName before,after;
-  d_sd.db->getBeforeAndAfterNames(d_sd.domain_id, d_sd.zonename, target, before, after);
+  getBeforeAndAfterNamesCached(target, before, after);
   if (mode != 5 || before == target)
     emitNSEC(r, before, after, mode);
 
@@ -1039,7 +1039,7 @@ void PacketHandler::addNSEC(DNSPacket& /* p */, std::unique_ptr<DNSPacket>& r, c
       closest.chopOff();
       closest.prependRawLabel("*");
     }
-    d_sd.db->getBeforeAndAfterNames(d_sd.domain_id, d_sd.zonename, closest, before, after);
+    getBeforeAndAfterNamesCached(closest, before, after);
     emitNSEC(r, before, after, mode);
   }
   return;
@@ -1453,6 +1453,103 @@ void aliasCachePut(const std::string& key, const EDNSSubnetOpts* eso, time_t now
   Netmask subnet(eso->getSource().getNetwork(), std::min(entry.scope, eso->getSourcePrefixLength()));
   node.scoped.insert_or_assign(subnet, entry);
 }
+}
+
+namespace
+{
+// NSEC neighbours: every lookup yields an interval [before, after) with no other names in it, and any name in it
+// gets the same answer, so a random-name flood is served from here instead of two backend queries per answer
+struct NSECInterval
+{
+  DNSName after;
+  time_t expires{0};
+};
+
+using NSECZoneIntervals = std::map<DNSName, NSECInterval, CanonDNSNameCompare>;
+using NSECCacheMap = std::unordered_map<domainid_t, NSECZoneIntervals>;
+constexpr size_t s_nsecCacheShards = 64;
+std::array<LockGuarded<std::pair<NSECCacheMap, size_t>>, s_nsecCacheShards> s_nsecCache; // map, number of intervals
+
+// backends sort by ordername (labels reversed, space separated, compared as bytes): that matches canonical order
+// only when no label byte sorts below the space, so other names always go to the backend
+bool nsecOrderSafe(const DNSName& name)
+{
+  const auto& storage = name.getStorage();
+  for (size_t pos = 0; pos < storage.size() && storage[pos] != 0;) {
+    const auto len = static_cast<uint8_t>(storage[pos]);
+    for (size_t idx = pos + 1; idx <= pos + len && idx < storage.size(); ++idx) {
+      const auto chr = static_cast<uint8_t>(storage[idx]);
+      if (chr <= 0x20 || chr >= 0x7f) {
+        return false;
+      }
+    }
+    pos += len + 1;
+  }
+  return true;
+}
+
+bool nsecCacheGet(domainid_t domainId, const DNSName& target, time_t now, DNSName& before, DNSName& after)
+{
+  auto shard = s_nsecCache.at(static_cast<size_t>(domainId) % s_nsecCacheShards).lock();
+  auto zone = shard->first.find(domainId);
+  if (zone == shard->first.end() || zone->second.empty()) {
+    return false;
+  }
+  const auto& intervals = zone->second;
+  auto iter = intervals.upper_bound(target);
+  if (iter == intervals.begin()) {
+    return false;
+  }
+  --iter;
+  const auto& start = iter->first;
+  const auto& interval = iter->second;
+  if (interval.expires <= now) {
+    return false;
+  }
+  const bool wraps = !start.canonCompare(interval.after); // last name of the zone, after is the apex
+  if (start == target || wraps || target.canonCompare(interval.after)) {
+    before = start;
+    after = interval.after;
+    return true;
+  }
+  return false;
+}
+
+void nsecCachePut(domainid_t domainId, const DNSName& before, const DNSName& after, time_t expires)
+{
+  static const size_t maxPerShard = std::max<size_t>(1, ::arg().asNum("max-nsec-cache-entries") / s_nsecCacheShards);
+  auto shard = s_nsecCache.at(static_cast<size_t>(domainId) % s_nsecCacheShards).lock();
+  if (shard->second >= maxPerShard) {
+    shard->first.clear();
+    shard->second = 0;
+  }
+  auto& intervals = shard->first[domainId];
+  auto [iter, inserted] = intervals.insert_or_assign(before, NSECInterval{after, expires});
+  if (inserted) {
+    ++shard->second;
+  }
+}
+}
+
+void PacketHandler::getBeforeAndAfterNamesCached(const DNSName& target, DNSName& before, DNSName& after)
+{
+  static AtomicCounter& cacheHits = *S.getPointer("nsec-cache-hits");
+  static AtomicCounter& cacheMisses = *S.getPointer("nsec-cache-misses");
+  static const auto ttl = static_cast<time_t>(::arg().asNum("negquery-cache-ttl"));
+  static const bool enabled = ttl > 0 && ::arg().asNum("max-nsec-cache-entries") > 0;
+  const time_t now = time(nullptr);
+  const bool cacheable = enabled && nsecOrderSafe(target);
+  if (cacheable && nsecCacheGet(d_sd.domain_id, target, now, before, after)) {
+    ++cacheHits;
+    return;
+  }
+  d_sd.db->getBeforeAndAfterNames(d_sd.domain_id, d_sd.zonename, target, before, after);
+  if (cacheable) {
+    ++cacheMisses;
+    if (!before.empty() && !after.empty() && nsecOrderSafe(before) && nsecOrderSafe(after)) {
+      nsecCachePut(d_sd.domain_id, before, after, now + ttl);
+    }
+  }
 }
 
 // A cache miss blocks this thread for the resolver round trip, like LUA records do.
