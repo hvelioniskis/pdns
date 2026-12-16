@@ -79,23 +79,32 @@ When set to 'ignore-errors', an unresolvable ALIAS target will be omitted from t
   Authoritative Server 4.0.x. Hence, ALIAS records are always expanded on
   a direct A or AAAA query.
 
+.. _alias_target_cache:
+
+ALIAS target cache
+------------------
+
+PowerDNS keeps the answers from the :ref:`setting-resolver` in an ALIAS target cache that all threads share, and builds ALIAS answers from it.
+
+* An answer is kept for its TTL. Empty answers and failed lookups are kept for :ref:`setting-negquery-cache-ttl` seconds, so a target that does not resolve costs one lookup per interval instead of one per query.
+* With EDNS Client Subnet, the answer carries the scope that the resolver returned. An answer with a non-zero scope is only reused for clients in that subnet. Answers with a scope of 0 can be stored in the packet cache (see :ref:`setting-cache-ttl`), other answers are not.
+* The cache holds at most :ref:`setting-max-alias-cache-entries` entries. The :ref:`stat-alias-cache-hits` and :ref:`stat-alias-cache-misses` counters show how often it is used.
+* On a cache miss, the thread answering the query waits for the resolver. A slow or unreachable resolver therefore holds up other queries handled by the same thread until the answer is cached. Use a resolver that is close by, such as a Recursor on the same host.
+* The TTL of the synthesized records is the lower of the TTL of the ALIAS record and the remaining TTL of the cached answer.
+* If the ALIAS target has no records of the requested type, the answer is a NODATA answer with the SOA record of the zone. An ANY query also returns the other records at the name.
+
+Answers in signed zones always use the cache. For answers without DNSSEC, :ref:`setting-alias-cache-unsigned` decides: by default they use the cache too. With ``alias-cache-unsigned=no``, or with ``max-alias-cache-entries=0``, they go through the DNS proxy instead, which sends a query to the resolver for every ALIAS answer from a single thread.
+
 .. _alias_and_dnssec:
 
 ALIAS and DNSSEC
 ----------------
 
 ALIAS records are supported in zones that PowerDNS signs online.
-When a query with the DO bit set asks for an A, AAAA, or ANY record at a name that has an ALIAS, PowerDNS resolves the ALIAS target while it builds the answer.
-It then signs the resulting A and AAAA records like any other records in the zone.
+When a query with the DO bit set asks for an A, AAAA, or ANY record at a name that has an ALIAS, PowerDNS builds the answer from the :ref:`ALIAS target cache <alias_target_cache>` and signs the resulting A and AAAA records like any other records in the zone.
 If the ALIAS target has no records of the requested type, PowerDNS returns a signed NODATA answer, and that type is left out of the NSEC or NSEC3 type bitmap for that answer.
 
-Queries without the DO bit, and queries for zones that are not signed, are handled as before.
-
-This has the following effects:
-
-* The thread answering the query waits for the :ref:`setting-resolver`. A slow or unreachable resolver therefore holds up other queries handled by the same thread. Use a resolver that is close by, such as a Recursor on the same host.
-* The TTL of the synthesized records is the lower of the TTL of the ALIAS record and the TTL returned by the resolver. The original TTL in the RRSIG is the TTL of the ALIAS record, so the signature cache can be reused while the resolver's TTL counts down.
-* Signed answers without EDNS Client Subnet can be stored in the packet cache (see :ref:`setting-cache-ttl`). When the query carries EDNS Client Subnet, the answer is scoped to the full source prefix of the client and is not stored in the packet cache.
+* The original TTL in the RRSIG is the TTL of the ALIAS record, so the signature cache can be reused while the TTL of the cached answer counts down.
 * The resolver's response to the ALIAS target lookup is not DNSSEC-validated. Use a validating resolver if the ALIAS target is in a signed zone.
 
 Zones that are presigned (see :doc:`../dnssec/modes-of-operation`) do not expand ALIAS records.

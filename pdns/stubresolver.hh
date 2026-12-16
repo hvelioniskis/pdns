@@ -27,5 +27,5 @@
 
 void stubParseResolveConf(Logr::log_t slog);
 bool resolversDefined(Logr::log_t slog);
-int stubDoResolve(Logr::log_t slog, const DNSName& qname, uint16_t qtype, vector<DNSZoneRecord>& ret, const EDNSSubnetOpts* d_eso = nullptr);
+int stubDoResolve(Logr::log_t slog, const DNSName& qname, uint16_t qtype, vector<DNSZoneRecord>& ret, const EDNSSubnetOpts* d_eso = nullptr, uint8_t* ecsScope = nullptr);
 int stubDoResolve(Logr::log_t slog, const DNSName& qname, uint16_t qtype, vector<DNSRecord>& ret, const EDNSSubnetOpts* d_eso = nullptr);

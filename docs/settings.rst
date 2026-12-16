@@ -24,6 +24,18 @@ means ``yes``.
 
 Allow 8 bit DNS queries.
 
+.. _setting-alias-cache-unsigned:
+
+``alias-cache-unsigned``
+------------------------
+
+-  Boolean
+-  Default: yes
+
+Build ALIAS answers without DNSSEC from the :ref:`ALIAS target cache <alias_target_cache>`.
+If disabled, these answers go through the DNS proxy, which queries the :ref:`setting-resolver` for every answer.
+Signed ALIAS answers always use the cache.
+
 .. _setting-allow-axfr-ips:
 
 ``allow-axfr-ips``
@@ -1270,6 +1282,18 @@ When combining the ``"`` delimited chunks of a LUA record, whether to insert whi
 
 Turn on primary support. See :ref:`primary-operation`.
 
+.. _setting-max-alias-cache-entries:
+
+``max-alias-cache-entries``
+---------------------------
+
+-  Integer
+-  Default: 100000
+
+Maximum number of entries in the :ref:`ALIAS target cache <alias_target_cache>`.
+An entry is one ALIAS target and type, or one client subnet of it when the resolver returned an EDNS Client Subnet scope.
+Set to 0 to disable the cache.
+
 .. _setting-max-cache-entries:
 
 ``max-cache-entries``
@@ -1315,6 +1339,25 @@ Maximum number of steps for a '$GENERATE' directive when parsing a
 zone file. This is a protection measure to prevent consuming a lot of
 CPU and memory when untrusted zones are loaded. Default to 0 which
 means unlimited.
+
+.. _setting-max-nsec-cache-entries:
+
+``max-nsec-cache-entries``
+--------------------------
+
+-  Integer
+-  Default: 1000000
+
+Maximum number of entries in the NSEC interval cache. Set to 0 to disable the cache.
+
+To build an NSEC record for a NODATA or NXDOMAIN answer, PowerDNS asks the backend for the names before and after the queried name.
+With an SQL backend, that is two queries for every NSEC record.
+The NSEC interval cache keeps each answer, which covers every name between the two names, for :ref:`setting-negquery-cache-ttl` seconds, and builds the NSEC records for the other names in that interval from the cache.
+This keeps NODATA answers and floods of random names in signed zones from turning into backend queries.
+
+A name that is added to a zone can be left out of NSEC records for up to :ref:`setting-negquery-cache-ttl` seconds, as with the negative query cache.
+Names with a byte below or equal to the space character, or above 0x7e, in a label are not cached.
+The :ref:`stat-nsec-cache-hits` and :ref:`stat-nsec-cache-misses` counters show how often the cache was used.
 
 .. _setting-max-nsec3-iterations:
 

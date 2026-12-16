@@ -153,6 +153,18 @@ Counters
 
 All counters that show the "number of X" count since the last startup of the daemon.
 
+.. _stat-alias-cache-hits:
+
+alias-cache-hits
+^^^^^^^^^^^^^^^^
+Number of ALIAS answers built from the ALIAS target cache, see :ref:`alias_target_cache`
+
+.. _stat-alias-cache-misses:
+
+alias-cache-misses
+^^^^^^^^^^^^^^^^^^
+Number of ALIAS answers for which the ALIAS target cache had to query the resolver, see :ref:`alias_target_cache`
+
 .. _stat-backend-latency-ewma:
 
 backend-latency-ewma
@@ -254,6 +266,18 @@ Average number of microseconds needed to answer a question
 meta-cache-size
 ^^^^^^^^^^^^^^^
 Number of entries in the metadata cache
+
+.. _stat-nsec-cache-hits:
+
+nsec-cache-hits
+^^^^^^^^^^^^^^^
+Number of NSEC records built from the NSEC interval cache, see :ref:`setting-max-nsec-cache-entries`
+
+.. _stat-nsec-cache-misses:
+
+nsec-cache-misses
+^^^^^^^^^^^^^^^^^
+Number of NSEC records for which the backend was asked for the neighbouring names, see :ref:`setting-max-nsec-cache-entries`
 
 .. _stat-open-tcp-connections:
 
