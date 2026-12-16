@@ -111,6 +111,7 @@ private:
   bool tryWildcard(DNSPacket& p, std::unique_ptr<DNSPacket>& r, DNSName &target, DNSName &wildcard, bool& retargeted, bool& nodata);
   bool addDSforNS(DNSPacket& p, std::unique_ptr<DNSPacket>& r, const DNSName& dsname);
   void completeANYRecords(DNSPacket& p, std::unique_ptr<DNSPacket>& r, const DNSName &target);
+  void getBeforeAndAfterNamesCached(const DNSName& target, DNSName& before, DNSName& after);
   bool synthesizeALIAS(const DNSPacket& pkt, const DNSName& name, const DNSName& target, uint32_t aliasTTL, uint8_t scopeMask, vector<DNSZoneRecord>& rrset);
 
   void tkeyHandler(const DNSPacket& p, std::unique_ptr<DNSPacket>& r); //<! process TKEY record, and adds TKEY record to (r)eply, or error code.
