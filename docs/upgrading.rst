@@ -11,6 +11,13 @@ upgrade notes if your version is older than 3.4.2.
 5.1.x to 5.2.x
 --------------
 
+ALIAS records in signed zones
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For zones that are signed online, A, AAAA and ANY queries with the DO bit set for a name with an ALIAS record are now answered with signed records.
+Before, the answer was not signed, and validating resolvers returned SERVFAIL.
+To produce these answers, the thread that handles the query now waits for the :ref:`setting-resolver`, see :ref:`alias_and_dnssec`.
+
 Cryptographic library requirements
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
