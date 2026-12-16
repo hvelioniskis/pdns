@@ -72,6 +72,7 @@ PacketHandler::PacketHandler():B(g_programname), d_dk(&B)
   ++s_count;
   d_doDNAME=::arg().mustDo("dname-processing");
   d_doExpandALIAS = ::arg().mustDo("expand-alias");
+  d_aliasCacheUnsigned = ::arg().mustDo("alias-cache-unsigned") && ::arg().asNum("max-alias-cache-entries") > 0;
   d_doResolveAcrossZones = ::arg().mustDo("resolve-across-zones");
   d_logDNSDetails= ::arg().mustDo("log-dns-details");
   string fname= ::arg()["lua-prequery-script"];
@@ -2049,8 +2050,9 @@ bool PacketHandler::opcodeQueryInner2(DNSPacket& pkt, queryState &state, bool re
   }
 
   if(!haveAlias.empty() && (!weDone || pkt.qtype.getCode() == QType::ANY)) {
-    // DNSProxy answers from its own thread and never signs, so DNSSEC answers expand here (#3838)
-    if (!d_dnssec) {
+    // DNSProxy answers from its own thread and never signs, so DNSSEC answers expand here (#3838);
+    // unsigned ones too when alias-cache-unsigned, as the cache makes this faster than the single proxy thread
+    if (!d_dnssec && !d_aliasCacheUnsigned) {
       DLOG(g_log<<Logger::Warning<<"Found nothing that matched for '"<<state.target<<"', but did get alias to '"<<haveAlias<<"', referring"<<endl);
       DP->completePacket(state.r, haveAlias, state.target, aliasScopeMask);
       state.r = nullptr;

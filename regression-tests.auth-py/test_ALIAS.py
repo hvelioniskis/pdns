@@ -28,6 +28,7 @@ edns-subnet-processing=yes
 """
 
     _config_params = ['_PREFIX']
+    _unsignedCached = True
 
     _zones = {
         'example.org': """
@@ -46,6 +47,7 @@ v4only.example.org.          3600 IN ALIAS v4only.example.com.
 v4only.example.org.          3600 IN TXT   "not an address"
 cached.example.org.          3600 IN ALIAS cached.example.com.
 cachedscoped.example.org.    3600 IN ALIAS cachedscoped.example.com.
+cachedunsigned.example.org.  3600 IN ALIAS cachedunsigned.example.com.
         """,
     }
 
@@ -335,17 +337,32 @@ cachedscoped.example.org.    3600 IN ALIAS cachedscoped.example.com.
     def testCacheDNSSEC(self):
         keys = self.getZoneKeys()
         expected_a = dns.rrset.from_text("cached.example.org.", 0, dns.rdataclass.IN, "A", "192.0.2.5")
+        countKey = ("cached.example.com.", dns.rdatatype.A)
+        before = aliasQueryCount.get(countKey, 0)
         query = dns.message.make_query("cached.example.org", "A", use_edns=True, want_dnssec=True)
         for _ in range(3):
             res = self.sendUDPQuery(query)
             self.assertSignedAnswer(res, expected_a, keys)
             self.assertLessEqual(res.answer[0].ttl, 60)
-        self.assertEqual(aliasQueryCount.get(("cached.example.com.", dns.rdatatype.A)), 1)
+        self.assertEqual(aliasQueryCount.get(countKey), before + 1)
+
+    def testCacheUnsigned(self):
+        expected_a = dns.rrset.from_text("cachedunsigned.example.org.", 0, dns.rdataclass.IN, "A", "192.0.2.7")
+        countKey = ("cachedunsigned.example.com.", dns.rdatatype.A)
+        before = aliasQueryCount.get(countKey, 0)
+        query = dns.message.make_query("cachedunsigned.example.org", "A")
+        for _ in range(3):
+            res = self.sendUDPQuery(query)
+            self.assertRcodeEqual(res, dns.rcode.NOERROR)
+            self.assertAnyRRsetInAnswer(res, [expected_a])
+            self.assertNoRRSIGsInAnswer(res)
+        self.assertEqual(aliasQueryCount.get(countKey), before + (1 if self._unsignedCached else 3))
 
     def testCacheECSScopeDNSSEC(self):
         keys = self.getZoneKeys()
         expected_a = dns.rrset.from_text("cachedscoped.example.org.", 0, dns.rdataclass.IN, "A", "192.0.2.6")
         countKey = ("cachedscoped.example.com.", dns.rdatatype.A)
+        before = aliasQueryCount.get(countKey, 0)
         # the first answer's /22 scope is 1.2.0.0/22: 1.2.1.0/24 is inside it, 1.2.4.0/24 is not
         for subnet, expectedCount in (("1.2.3.0", 1), ("1.2.1.0", 1), ("1.2.4.0", 2)):
             ecso = clientsubnetoption.ClientSubnetOption(subnet, 24)
@@ -355,7 +372,7 @@ cachedscoped.example.org.    3600 IN ALIAS cachedscoped.example.com.
             res = self.sendUDPQuery(query)
             self.assertSignedAnswer(res, expected_a, keys)
             self.assertEqual(res.options[0].scope, 22)
-            self.assertEqual(aliasQueryCount.get(countKey), expectedCount)
+            self.assertEqual(aliasQueryCount.get(countKey), before + expectedCount)
 
     def testECSDNSSEC(self):
         keys = self.getZoneKeys()
@@ -378,6 +395,13 @@ cachedscoped.example.org.    3600 IN ALIAS cachedscoped.example.com.
         res = self.sendUDPQuery(query)
         self.assertSignedAnswer(res, expected_a, keys)
         self.assertEqual(res.options[0], ecso2)
+
+
+class TestALIASProxy(TestALIAS):
+    """Unsigned ALIAS answers through the DNS proxy, as before the ALIAS target cache"""
+
+    _config_template = TestALIAS._config_template + "alias-cache-unsigned=no\n"
+    _unsignedCached = False
 
 
 class AliasUDPResponder(DatagramProtocol):
@@ -427,6 +451,9 @@ class AliasUDPResponder(DatagramProtocol):
 
         if name_text == "cached.example.com." and question.rdtype == dns.rdatatype.A:
             response.answer.append(dns.rrset.from_text(name, 60, dns.rdataclass.IN, "A", "192.0.2.5"))
+
+        if name_text == "cachedunsigned.example.com." and question.rdtype == dns.rdatatype.A:
+            response.answer.append(dns.rrset.from_text(name, 60, dns.rdataclass.IN, "A", "192.0.2.7"))
 
         if name_text == "cachedscoped.example.com." and question.rdtype == dns.rdatatype.A:
             response.answer.append(dns.rrset.from_text(name, 60, dns.rdataclass.IN, "A", "192.0.2.6"))

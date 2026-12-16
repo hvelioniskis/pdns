@@ -16,7 +16,14 @@ ALIAS records in signed zones
 
 For zones that are signed online, A, AAAA and ANY queries with the DO bit set for a name with an ALIAS record are now answered with signed records.
 Before, the answer was not signed, and validating resolvers returned SERVFAIL.
-To produce these answers, the thread that handles the query now waits for the :ref:`setting-resolver`, see :ref:`alias_and_dnssec`.
+These answers are built from a new ALIAS target cache, see :ref:`alias_target_cache`.
+
+ALIAS answers without DNSSEC
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+ALIAS answers without DNSSEC are now also built from the ALIAS target cache instead of the DNS proxy.
+NODATA answers for an ALIAS name now carry the SOA record, ANY answers also return the other records at the name, and the TTL is capped at the TTL of the ALIAS record.
+Set :ref:`setting-alias-cache-unsigned` to ``no`` to keep the DNS proxy for these answers.
 
 4.9.0 to 5.0.0/master
 ---------------------
