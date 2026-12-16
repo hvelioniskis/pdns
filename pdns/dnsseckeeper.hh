@@ -21,6 +21,7 @@
  */
 #pragma once
 
+#include <array>
 #include <vector>
 #include <boost/logic/tribool.hpp>
 #include <boost/multi_index_container.hpp>
@@ -192,8 +193,15 @@ private:
 
   void cleanup();
 
-  static SharedLockGuarded<keycache_t> s_keycache;
-  static SharedLockGuarded<metacache_t> s_metacache;
+  // Sharded by zone: with one lock per cache, the threads refreshing an entry starve behind the readers
+  // of every other zone and their queued queries get dropped.
+  static constexpr size_t s_cacheShards = 256;
+  static std::array<SharedLockGuarded<keycache_t>, s_cacheShards> s_keycache;
+  static std::array<SharedLockGuarded<metacache_t>, s_cacheShards> s_metacache;
+  static size_t cacheShard(const ZoneName& zone)
+  {
+    return zone.hash() % s_cacheShards;
+  }
   static int64_t s_metaCacheCleanActions;
   static AtomicCounter s_ops;
   static time_t s_last_prune;

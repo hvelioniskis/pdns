@@ -46,8 +46,8 @@ using namespace boost::assign;
 #include "namespaces.hh"
 
 
-SharedLockGuarded<DNSSECKeeper::keycache_t> DNSSECKeeper::s_keycache;
-SharedLockGuarded<DNSSECKeeper::metacache_t> DNSSECKeeper::s_metacache;
+std::array<SharedLockGuarded<DNSSECKeeper::keycache_t>, DNSSECKeeper::s_cacheShards> DNSSECKeeper::s_keycache;
+std::array<SharedLockGuarded<DNSSECKeeper::metacache_t>, DNSSECKeeper::s_cacheShards> DNSSECKeeper::s_metacache;
 int64_t DNSSECKeeper::s_metaCacheCleanActions = 0;
 AtomicCounter DNSSECKeeper::s_ops;
 time_t DNSSECKeeper::s_last_prune;
@@ -134,21 +134,25 @@ bool DNSSECKeeper::addKey(const ZoneName& name, bool setSEPBit, int algorithm, i
 }
 
 void DNSSECKeeper::clearAllCaches() {
-  s_keycache.write_lock()->clear();
-  s_metacache.write_lock()->clear();
+  for (auto& shard : s_keycache) {
+    shard.write_lock()->clear();
+  }
+  for (auto& shard : s_metacache) {
+    shard.write_lock()->clear();
+  }
 }
 
 /* This function never fails, the return value is to simplify call chains
    elsewhere so we can do mutate<cache> && clear<cache> */
 bool DNSSECKeeper::clearKeyCache(const ZoneName& name)
 {
-  s_keycache.write_lock()->erase(name);
+  s_keycache.at(cacheShard(name)).write_lock()->erase(name);
   return true;
 }
 
 bool DNSSECKeeper::clearMetaCache(const ZoneName& name)
 {
-  s_metacache.write_lock()->erase(name);
+  s_metacache.at(cacheShard(name)).write_lock()->erase(name);
   ++s_metaCacheCleanActions;
   return true;
 }
@@ -249,24 +253,27 @@ bool DNSSECKeeper::getFromMeta(const ZoneName& zname, const std::string& key, st
   time_t now = time(nullptr);
 
   bool ret = false;
-  bool fromCache = false;
   METAValues meta;
+  auto& shard = s_metacache.at(cacheShard(zname));
 
   if (ttl) {
-    auto metacache = s_metacache.read_lock();
+    auto metacache = shard.read_lock();
     auto iter = metacache->find(zname);
     if(iter != metacache->end() && iter->d_ttd > now) {
-      meta = iter->d_value;
-      fromCache = true;
+      // only the requested kind is copied, to keep the read side short
+      auto kind = iter->d_value.find(key);
+      if (kind == iter->d_value.end()) {
+        return false;
+      }
+      if (!kind->second.empty()) {
+        value = *kind->second.begin();
+      }
+      return true;
     }
-    else {
-      d_metaCacheCleanAction = s_metaCacheCleanActions;
-    }
+    d_metaCacheCleanAction = s_metaCacheCleanActions;
   }
 
-  if (!fromCache) {
-    d_keymetadb->getAllDomainMetadata(zname, meta);
-  }
+  d_keymetadb->getAllDomainMetadata(zname, meta);
 
   auto iter = meta.find(key);
   if (iter != meta.end()) {
@@ -276,13 +283,13 @@ bool DNSSECKeeper::getFromMeta(const ZoneName& zname, const std::string& key, st
     ret = true;
   }
 
-  if (ttl && !fromCache) {
+  if (ttl) {
     METACacheEntry nce;
     nce.d_domain=zname;
     nce.d_ttd = now + ttl;
     nce.d_value = std::move(meta);
     {
-      auto metacache = s_metacache.write_lock();
+      auto metacache = shard.write_lock();
       if(d_metaCacheCleanAction != s_metaCacheCleanActions) {
         return false;
       }
@@ -330,10 +337,18 @@ void DNSSECKeeper::getSoaEdit(const ZoneName& zname, std::string& value, bool us
 uint64_t DNSSECKeeper::dbdnssecCacheSizes(const std::string& str)
 {
   if(str=="meta-cache-size") {
-    return s_metacache.read_lock()->size();
+    uint64_t size = 0;
+    for (auto& shard : s_metacache) {
+      size += shard.read_lock()->size();
+    }
+    return size;
   }
   else if(str=="key-cache-size") {
-    return s_keycache.read_lock()->size();
+    uint64_t size = 0;
+    for (auto& shard : s_keycache) {
+      size += shard.read_lock()->size();
+    }
+    return size;
   }
   return (uint64_t)-1;
 }
@@ -574,7 +589,7 @@ DNSSECKeeper::keyset_t DNSSECKeeper::getKeys(const ZoneName& zone, bool useCache
   }
 
   if (useCache && ttl > 0) {
-    auto keycache = s_keycache.read_lock();
+    auto keycache = s_keycache.at(cacheShard(zone)).read_lock();
     auto iter = keycache->find(zone);
 
     if (iter != keycache->end() && iter->d_ttd > now) {
@@ -657,7 +672,7 @@ DNSSECKeeper::keyset_t DNSSECKeeper::getKeys(const ZoneName& zone, bool useCache
     kce.d_keys = retkeyset;
     kce.d_ttd = now + ttl;
     {
-      lruReplacingInsert<SequencedTag>(*(s_keycache.write_lock()), kce);
+      lruReplacingInsert<SequencedTag>(*(s_keycache.at(cacheShard(zone)).write_lock()), kce);
     }
   }
 
@@ -1076,11 +1091,12 @@ void DNSSECKeeper::cleanup()
   gettimeofday(&now, nullptr);
 
   if(now.tv_sec - s_last_prune > (time_t)(30)) {
-    {
-      pruneCollection<SequencedTag>((*s_metacache.write_lock()), s_maxEntries);
+    const size_t maxPerShard = (s_maxEntries + s_cacheShards - 1) / s_cacheShards;
+    for (auto& shard : s_metacache) {
+      pruneCollection<SequencedTag>(*shard.write_lock(), maxPerShard);
     }
-    {
-      pruneCollection<SequencedTag>((*s_keycache.write_lock()), s_maxEntries);
+    for (auto& shard : s_keycache) {
+      pruneCollection<SequencedTag>(*shard.write_lock(), maxPerShard);
     }
     s_last_prune = time(nullptr);
   }
@@ -1090,6 +1106,8 @@ void DNSSECKeeper::setMaxEntries(size_t maxEntries)
 {
   s_maxEntries = maxEntries;
 #if BOOST_VERSION >= 105600
-  s_keycache.write_lock()->get<KeyCacheTag>().reserve(s_maxEntries);
+  for (auto& shard : s_keycache) {
+    shard.write_lock()->get<KeyCacheTag>().reserve(s_maxEntries / s_cacheShards);
+  }
 #endif /* BOOST_VERSION >= 105600 */
 }
