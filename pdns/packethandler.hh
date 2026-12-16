@@ -111,6 +111,7 @@ private:
   bool tryWildcard(DNSPacket& p, std::unique_ptr<DNSPacket>& r, DNSName &target, DNSName &wildcard, bool& retargeted, bool& nodata);
   bool addDSforNS(DNSPacket& p, std::unique_ptr<DNSPacket>& r, const DNSName& dsname);
   void completeANYRecords(DNSPacket& p, std::unique_ptr<DNSPacket>& r, const DNSName &target);
+  bool synthesizeALIAS(const DNSPacket& pkt, const DNSName& name, const DNSName& target, uint32_t aliasTTL, uint8_t scopeMask, vector<DNSZoneRecord>& rrset);
 
   void tkeyHandler(const DNSPacket& p, std::unique_ptr<DNSPacket>& r); //<! process TKEY record, and adds TKEY record to (r)eply, or error code.
 
@@ -137,6 +138,9 @@ private:
   // Wrapper around d_dk.isSecuredZone(d_sd.zonename), caching its result
   bool isSecuredZone();
   std::optional<bool> d_issecuredzone;
+  // ALIAS expansion types that came back empty: kept out of this name's NSEC(3) bitmap so the NODATA proof validates
+  DNSName d_aliasNoDataName;
+  std::set<uint16_t> d_aliasNoDataTypes;
 
   static AtomicCounter s_count;
   static std::mutex s_rfc2136lock;

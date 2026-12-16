@@ -44,6 +44,7 @@
 #include "resolver.hh"
 #include "communicator.hh"
 #include "dnsproxy.hh"
+#include "stubresolver.hh"
 #include "version.hh"
 #include "auth-main.hh"
 #include "trusted-notification-proxy.hh"
@@ -741,8 +742,12 @@ void PacketHandler::computeNSECbitmap2(NSECBitmap& bitmap, const DNSName& name)
       // This does NOT add the ALIAS to the bitmap, as that record cannot
       // be requested.
       if (!isPresigned()) {
-        bitmap.set(QType::A);
-        bitmap.set(QType::AAAA);
+        const bool expandedHere = name == d_aliasNoDataName;
+        for (const uint16_t type : {QType::A, QType::AAAA}) {
+          if (!expandedHere || d_aliasNoDataTypes.count(type) == 0) {
+            bitmap.set(type);
+          }
+        }
       }
     }
     else if((rec.dr.d_type == QType::DNSKEY || rec.dr.d_type == QType::CDS || rec.dr.d_type == QType::CDNSKEY) && !isPresigned() && !::arg().mustDo("direct-dnskey")) {
@@ -1368,6 +1373,46 @@ void PacketHandler::completeANYRecords(DNSPacket& p, std::unique_ptr<DNSPacket>&
   }
 }
 
+// Blocks this thread for the resolver round trip, like LUA records do.
+bool PacketHandler::synthesizeALIAS(const DNSPacket& pkt, const DNSName& name, const DNSName& target, uint32_t aliasTTL, uint8_t scopeMask, vector<DNSZoneRecord>& rrset)
+{
+  const uint16_t qtype = pkt.qtype.getCode();
+  const EDNSSubnetOpts* eso = pkt.hasEDNSSubnet() ? &pkt.d_eso : nullptr;
+  if (eso != nullptr) {
+    // stubDoResolve() does not return the resolver's ECS scope, so scope to the client's whole source prefix
+    scopeMask = std::max(scopeMask, eso->getSourcePrefixLength());
+  }
+
+  for (const uint16_t type : {QType::A, QType::AAAA}) {
+    if (qtype != type && qtype != QType::ANY) {
+      continue;
+    }
+    vector<DNSZoneRecord> ips;
+    int rcode = stubDoResolve(d_slog, target, type, ips, eso);
+    if (rcode != RCode::NoError) {
+      SLOG(g_log << Logger::Error << "Error resolving for " << name << " ALIAS " << target << ", " << QType(type).toString() << "-record query returned " << RCode::to_s(rcode) << ", returning SERVFAIL" << endl,
+           d_slog->info(Logr::Error, "Error resolving ALIAS target, returning SERVFAIL", "alias", Logging::Loggable(name), "target", Logging::Loggable(target), "type", Logging::Loggable(QType(type)), "result", Logging::Loggable(RCode::to_s(rcode))));
+      return false;
+    }
+    if (ips.empty()) {
+      d_aliasNoDataName = name;
+      d_aliasNoDataTypes.insert(type);
+    }
+    for (auto& addr : ips) {
+      addr.dr.d_name = name;
+      addr.dr.d_place = DNSResourceRecord::ANSWER;
+      addr.dr.d_ttl = std::min(addr.dr.d_ttl, aliasTTL);
+      // fixed original TTL: the RRSIG stays byte-identical while the resolver TTL counts down, so the signature cache hits
+      addr.signttl = static_cast<int>(aliasTTL);
+      addr.domain_id = d_sd.domain_id;
+      addr.scopeMask = scopeMask;
+      addr.auth = true;
+      rrset.push_back(std::move(addr));
+    }
+  }
+  return true;
+}
+
 bool PacketHandler::tryAuthSignal(DNSPacket& p, std::unique_ptr<DNSPacket>& r, DNSName &target) // NOLINT(readability-identifier-length)
 {
   DLOG(SLOG(g_log<<Logger::Warning<<"Let's try authenticated DNSSEC bootstrapping (RFC 9615) ..."<<endl,
@@ -1789,6 +1834,8 @@ bool PacketHandler::opcodeQueryInner2(DNSPacket& pkt, queryState &state, bool re
   d_doLua.reset();
   d_ispresigned.reset();
   d_issecuredzone.reset();
+  d_aliasNoDataName.clear();
+  d_aliasNoDataTypes.clear();
 
   if(!B.getAuth(ZoneName(state.target), pkt.qtype, &d_sd, true, &pkt)) {
     DLOG(SLOG(g_log<<Logger::Error<<"We have no authority over zone '"<<state.target<<"'"<<endl,
@@ -1880,6 +1927,7 @@ bool PacketHandler::opcodeQueryInner2(DNSPacket& pkt, queryState &state, bool re
   vector<DNSZoneRecord> rrset;
   DNSName haveAlias;
   uint8_t aliasScopeMask = 0;
+  uint32_t aliasTTL = 0;
   bool weDone{false};
   bool weRedirected{false};
   bool weHaveUnauth{false};
@@ -1956,6 +2004,7 @@ bool PacketHandler::opcodeQueryInner2(DNSPacket& pkt, queryState &state, bool re
       if (haveAlias.empty()) {
         haveAlias=getRR<ALIASRecordContent>(zrr.dr)->getContent();
         aliasScopeMask=zrr.scopeMask;
+        aliasTTL=zrr.dr.d_ttl;
       }
       else {
         g_log << Logger::Warning << "extra ALIAS record for " << state.target << ", contents " << getRR<ALIASRecordContent>(zrr.dr)->getContent() << " ignored." << endl;
@@ -1986,11 +2035,20 @@ bool PacketHandler::opcodeQueryInner2(DNSPacket& pkt, queryState &state, bool re
   }
 
   if(!haveAlias.empty() && (!weDone || pkt.qtype.getCode() == QType::ANY)) {
-    DLOG(SLOG(g_log<<Logger::Warning<<"Found nothing that matched for '"<<state.target<<"', but did get alias to '"<<haveAlias<<"', referring"<<endl,
-              d_slog->info(Logr::Warning, "Found nothing that matched, but got alias, referring", "query", Logging::Loggable(state.target), "alias", Logging::Loggable(haveAlias))));
-    DP->completePacket(state.r, haveAlias, state.target, aliasScopeMask);
-    state.r = nullptr;
-    return false;
+    // DNSProxy answers from its own thread and never signs, so DNSSEC answers expand here (#3838)
+    if (!d_dnssec) {
+      DLOG(SLOG(g_log<<Logger::Warning<<"Found nothing that matched for '"<<state.target<<"', but did get alias to '"<<haveAlias<<"', referring"<<endl,
+                d_slog->info(Logr::Warning, "Found nothing that matched, but got alias, referring", "query", Logging::Loggable(state.target), "alias", Logging::Loggable(haveAlias))));
+      DP->completePacket(state.r, haveAlias, state.target, aliasScopeMask);
+      state.r = nullptr;
+      return false;
+    }
+    if (!synthesizeALIAS(pkt, state.target, haveAlias, aliasTTL, aliasScopeMask, rrset)) {
+      state.r=pkt.replyPacket();
+      state.r->setRcode(RCode::ServFail);
+      return false;
+    }
+    weDone = true;
   }
 
   // referral for DS query
