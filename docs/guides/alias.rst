@@ -83,7 +83,7 @@ This has the following effects:
 
 * The thread answering the query waits for the :ref:`setting-resolver`. A slow or unreachable resolver therefore holds up other queries handled by the same thread. Use a resolver that is close by, such as a Recursor on the same host.
 * The TTL of the synthesized records is the lower of the TTL of the ALIAS record and the TTL returned by the resolver. The original TTL in the RRSIG is the TTL of the ALIAS record, so the signature cache can be reused while the resolver's TTL counts down.
-* Signed answers without EDNS Client Subnet can be stored in the packet cache (see :ref:`setting-cache-ttl`). When the query carries EDNS Client Subnet, the answer is scoped to the full source prefix of the client and is not stored in the packet cache.
+* With EDNS Client Subnet, the answer carries the scope that the resolver returned, as for unsigned answers. Answers with a scope of 0 can be stored in the packet cache (see :ref:`setting-cache-ttl`), other answers are not.
 * The resolver's response to the ALIAS target lookup is not DNSSEC-validated. Use a validating resolver if the ALIAS target is in a signed zone.
 
 Zones that are presigned (see :doc:`../dnssec/modes-of-operation`) do not expand ALIAS records.

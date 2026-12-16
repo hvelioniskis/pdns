@@ -333,9 +333,19 @@ v4only.example.org.          3600 IN TXT   "not an address"
         expected_a = dns.rrset.from_text("subnet.example.org.", 0, dns.rdataclass.IN, "A", "192.0.2.1")
 
         ecso = clientsubnetoption.ClientSubnetOption("1.2.3.0", 24)
-        # the in-thread lookup cannot see the resolver's scope (22), so it scopes to the whole source prefix
-        ecso2 = clientsubnetoption.ClientSubnetOption("1.2.3.0", 24, 24)
+        ecso2 = clientsubnetoption.ClientSubnetOption("1.2.3.0", 24, 22)
         query = dns.message.make_query("subnet.example.org", "A", use_edns=True, want_dnssec=True, options=[ecso])
+        res = self.sendUDPQuery(query)
+        self.assertSignedAnswer(res, expected_a, keys)
+        self.assertEqual(res.options[0], ecso2)
+
+    def testECSNoneDNSSEC(self):
+        keys = self.getZoneKeys()
+        expected_a = dns.rrset.from_text("noerror.example.org.", 0, dns.rdataclass.IN, "A", "192.0.2.1")
+
+        ecso = clientsubnetoption.ClientSubnetOption("1.2.3.0", 24)
+        ecso2 = clientsubnetoption.ClientSubnetOption("1.2.3.0", 24, 0)
+        query = dns.message.make_query("noerror.example.org", "A", use_edns=True, want_dnssec=True, options=[ecso])
         res = self.sendUDPQuery(query)
         self.assertSignedAnswer(res, expected_a, keys)
         self.assertEqual(res.options[0], ecso2)
