@@ -7,6 +7,7 @@ import unittest
 import clientsubnetoption
 
 import dns
+import dns.dnssec
 from twisted.internet.protocol import DatagramProtocol
 from twisted.internet import reactor
 
@@ -39,6 +40,8 @@ nxd.example.org.             3600 IN ALIAS nxd.example.com.
 servfail.example.org.        3600 IN ALIAS servfail.example.com.
 subnet.example.org.          3600 IN ALIAS subnet.example.com.
 subnetwrong.example.org.     3600 IN ALIAS subnetwrong.example.com.
+v4only.example.org.          3600 IN ALIAS v4only.example.com.
+v4only.example.org.          3600 IN TXT   "not an address"
         """,
     }
 
@@ -248,6 +251,96 @@ subnetwrong.example.org.     3600 IN ALIAS subnetwrong.example.com.
         self.assertAnyRRsetInAnswer(res, expected_aaaa)
         self.assertEqual(res.options[0], ecso2)
 
+    def getZoneKeys(self):
+        zone = dns.name.from_text("example.org.")
+        query = dns.message.make_query(zone, "DNSKEY", use_edns=True, want_dnssec=True)
+        res = self.sendUDPQuery(query)
+        self.assertRcodeEqual(res, dns.rcode.NOERROR)
+        return {zone: res.find_rrset(res.answer, zone, dns.rdataclass.IN, dns.rdatatype.DNSKEY)}
+
+    def assertSignedAnswer(self, res, expected, keys):
+        self.assertRcodeEqual(res, dns.rcode.NOERROR)
+        self.assertAnyRRsetInAnswer(res, [expected])
+        self.assertMatchingRRSIGInAnswer(res, expected, keys)
+        rrsig = res.find_rrset(res.answer, expected.name, dns.rdataclass.IN, dns.rdatatype.RRSIG, expected.rdtype)
+        # signed with the ALIAS TTL, served with the resolver's TTL
+        self.assertEqual(rrsig[0].original_ttl, 3600)
+
+    def getNSECTypes(self, res, name, keys):
+        nsec = res.find_rrset(res.authority, name, dns.rdataclass.IN, dns.rdatatype.NSEC)
+        nsecsig = res.find_rrset(res.authority, name, dns.rdataclass.IN, dns.rdatatype.RRSIG, dns.rdatatype.NSEC)
+        dns.dnssec.validate(nsec, nsecsig, keys)
+        return nsec[0].to_text().split()[1:]
+
+    def testNoErrorDNSSEC(self):
+        keys = self.getZoneKeys()
+        expected_a = dns.rrset.from_text("noerror.example.org.", 0, dns.rdataclass.IN, "A", "192.0.2.1")
+        expected_aaaa = dns.rrset.from_text("noerror.example.org.", 0, dns.rdataclass.IN, "AAAA", "2001:DB8::1")
+
+        for sender in (self.sendUDPQuery, self.sendTCPQuery):
+            for expected in (expected_a, expected_aaaa):
+                query = dns.message.make_query(expected.name, expected.rdtype, use_edns=True, want_dnssec=True)
+                self.assertSignedAnswer(sender(query), expected, keys)
+
+            query = dns.message.make_query("noerror.example.org", "ANY", use_edns=True, want_dnssec=True)
+            res = sender(query)
+            self.assertSignedAnswer(res, expected_a, keys)
+            self.assertSignedAnswer(res, expected_aaaa, keys)
+
+        query = dns.message.make_query("noerror.example.org", "A", use_edns=True)
+        res = self.sendUDPQuery(query)
+        self.assertRcodeEqual(res, dns.rcode.NOERROR)
+        self.assertAnyRRsetInAnswer(res, [expected_a])
+        self.assertNoRRSIGsInAnswer(res)
+
+    def testNoDataDNSSEC(self):
+        keys = self.getZoneKeys()
+        name = dns.name.from_text("v4only.example.org.")
+
+        expected_a = dns.rrset.from_text(name, 0, dns.rdataclass.IN, "A", "192.0.2.4")
+        query = dns.message.make_query(name, "A", use_edns=True, want_dnssec=True)
+        self.assertSignedAnswer(self.sendUDPQuery(query), expected_a, keys)
+
+        for sender in (self.sendUDPQuery, self.sendTCPQuery):
+            query = dns.message.make_query(name, "AAAA", use_edns=True, want_dnssec=True)
+            res = sender(query)
+            self.assertRcodeEqual(res, dns.rcode.NOERROR)
+            self.assertAnswerEmpty(res)
+            self.assertAuthorityHasSOA(res)
+            types = self.getNSECTypes(res, name, keys)
+            self.assertIn("A", types)
+            self.assertIn("TXT", types)
+            self.assertNotIn("AAAA", types)
+
+        # NODATA for other types keeps both address types in the bitmap
+        query = dns.message.make_query(name, "MX", use_edns=True, want_dnssec=True)
+        res = self.sendUDPQuery(query)
+        self.assertRcodeEqual(res, dns.rcode.NOERROR)
+        self.assertAnswerEmpty(res)
+        types = self.getNSECTypes(res, name, keys)
+        self.assertIn("A", types)
+        self.assertIn("AAAA", types)
+
+    def testServFailDNSSEC(self):
+        for qname in ("servfail.example.org", "nxd.example.org"):
+            for qtype in ("A", "AAAA", "ANY"):
+                query = dns.message.make_query(qname, qtype, use_edns=True, want_dnssec=True)
+                for sender in (self.sendUDPQuery, self.sendTCPQuery):
+                    self.assertRcodeEqual(sender(query), dns.rcode.SERVFAIL)
+
+    def testECSDNSSEC(self):
+        keys = self.getZoneKeys()
+        expected_a = dns.rrset.from_text("subnet.example.org.", 0, dns.rdataclass.IN, "A", "192.0.2.1")
+
+        ecso = clientsubnetoption.ClientSubnetOption("1.2.3.0", 24)
+        # the in-thread lookup cannot see the resolver's scope (22), so it scopes to the whole source prefix
+        ecso2 = clientsubnetoption.ClientSubnetOption("1.2.3.0", 24, 24)
+        query = dns.message.make_query("subnet.example.org", "A", use_edns=True, want_dnssec=True, options=[ecso])
+        res = self.sendUDPQuery(query)
+        self.assertSignedAnswer(res, expected_a, keys)
+        self.assertEqual(res.options[0], ecso2)
+
+
 class AliasUDPResponder(DatagramProtocol):
     def datagramReceived(self, datagram, address):
         request = dns.message.from_wire(datagram)
@@ -291,7 +384,12 @@ class AliasUDPResponder(DatagramProtocol):
                     ecso = clientsubnetoption.ClientSubnetOption('2600::' if do_ecs_wrong else '2001:db8:db6:db5::', 64, 48)
                 response.use_edns(edns=True, options=[ecso])
 
-        if name_text == 'nxd.example.com.':
+        if name_text == "v4only.example.com.":
+            response.set_rcode(dns.rcode.NOERROR)
+            if question.rdtype in [dns.rdatatype.A, dns.rdatatype.ANY]:
+                response.answer.append(dns.rrset.from_text(name, 0, dns.rdataclass.IN, "A", "192.0.2.4"))
+
+        if name_text == "nxd.example.com.":
             response.set_rcode(dns.rcode.NXDOMAIN)
             response.authority.append(
                 dns.rrset.from_text(

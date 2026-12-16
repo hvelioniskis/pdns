@@ -72,7 +72,22 @@ When set to 'ignore-errors', an unresolvable ALIAS target will be omitted from t
 ALIAS and DNSSEC
 ----------------
 
-Starting with the PowerDNS Authoritative Server 4.0.0, DNSSEC 'washing'
-of ALIAS records is supported on AXFR (**not** on live-signing). Set
+ALIAS records are supported in zones that PowerDNS signs online.
+When a query with the DO bit set asks for an A, AAAA, or ANY record at a name that has an ALIAS, PowerDNS resolves the ALIAS target while it builds the answer.
+It then signs the resulting A and AAAA records like any other records in the zone.
+If the ALIAS target has no records of the requested type, PowerDNS returns a signed NODATA answer, and that type is left out of the NSEC or NSEC3 type bitmap for that answer.
+
+Queries without the DO bit, and queries for zones that are not signed, are handled as before.
+
+This has the following effects:
+
+* The thread answering the query waits for the :ref:`setting-resolver`. A slow or unreachable resolver therefore holds up other queries handled by the same thread. Use a resolver that is close by, such as a Recursor on the same host.
+* The TTL of the synthesized records is the lower of the TTL of the ALIAS record and the TTL returned by the resolver. The original TTL in the RRSIG is the TTL of the ALIAS record, so the signature cache can be reused while the resolver's TTL counts down.
+* Signed answers without EDNS Client Subnet can be stored in the packet cache (see :ref:`setting-cache-ttl`). When the query carries EDNS Client Subnet, the answer is scoped to the full source prefix of the client and is not stored in the packet cache.
+* The resolver's response to the ALIAS target lookup is not DNSSEC-validated. Use a validating resolver if the ALIAS target is in a signed zone.
+
+Zones that are presigned (see :doc:`../dnssec/modes-of-operation`) do not expand ALIAS records.
+
+DNSSEC 'washing' of ALIAS records is also supported on AXFR. Set
 ``outgoing-axfr-expand-alias`` to 'yes' and enable DNSSEC for the zone
 on the primary. PowerDNS will sign the A/AAAA records during the AXFR.
