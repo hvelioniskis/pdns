@@ -1192,6 +1192,18 @@ When combining the ``"`` delimited chunks of a LUA record, whether to insert whi
 
 Turn on primary support. See :ref:`primary-operation`.
 
+.. _setting-max-alias-cache-entries:
+
+``max-alias-cache-entries``
+---------------------------
+
+-  Integer
+-  Default: 100000
+
+Maximum number of entries in the ALIAS target cache, which is used for signed ALIAS answers (see :ref:`alias_and_dnssec`).
+An entry is one ALIAS target and type, or one client subnet of it when the resolver returned an EDNS Client Subnet scope.
+Set to 0 to disable the cache.
+
 .. _setting-max-cache-entries:
 
 ``max-cache-entries``
