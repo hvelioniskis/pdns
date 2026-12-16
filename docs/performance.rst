@@ -243,6 +243,18 @@ meta-cache-size
 ^^^^^^^^^^^^^^^
 Number of entries in the metadata cache
 
+.. _stat-nsec-cache-hits:
+
+nsec-cache-hits
+^^^^^^^^^^^^^^^
+Number of NSEC records built from the NSEC interval cache, see :ref:`setting-max-nsec-cache-entries`
+
+.. _stat-nsec-cache-misses:
+
+nsec-cache-misses
+^^^^^^^^^^^^^^^^^
+Number of NSEC records for which the backend was asked for the neighbouring names, see :ref:`setting-max-nsec-cache-entries`
+
 .. _stat-open-tcp-connections:
 
 open-tcp-connections

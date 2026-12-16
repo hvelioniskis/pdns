@@ -287,6 +287,7 @@ static void declareArguments()
 
   ::arg().set("max-cache-entries", "Maximum number of entries in the query cache") = "1000000";
   ::arg().set("max-alias-cache-entries", "Maximum number of entries in the ALIAS target cache, 0 disables it") = "100000";
+  ::arg().set("max-nsec-cache-entries", "Maximum number of entries in the NSEC interval cache, 0 disables it") = "1000000";
   ::arg().set("max-packet-cache-entries", "Maximum number of entries in the packet cache") = "1000000";
   ::arg().set("max-signature-cache-entries", "Maximum number of signatures cache entries") = "";
   ::arg().set("max-ent-entries", "Maximum number of empty non-terminals in a zone") = "100000";
@@ -443,6 +444,8 @@ static void declareStats()
   S.declare("rd-queries", "Number of recursion desired questions");
   S.declare("recursion-unanswered", "Number of packets unanswered by configured recursor");
   S.declare("recursing-answers", "Number of recursive answers sent out");
+  S.declare("nsec-cache-hits", "Number of NSEC records built from the NSEC interval cache");
+  S.declare("nsec-cache-misses", "Number of NSEC records for which the backend was asked for the neighbouring names");
   S.declare("alias-cache-hits", "Number of ALIAS answers built from the ALIAS target cache");
   S.declare("alias-cache-misses", "Number of ALIAS answers for which the ALIAS target cache had to query the resolver");
   S.declare("recursing-questions", "Number of questions sent to recursor");

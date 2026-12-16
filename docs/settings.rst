@@ -1262,6 +1262,25 @@ zone file. This is a protection measure to prevent consuming a lot of
 CPU and memory when untrusted zones are loaded. Default to 0 which
 means unlimited.
 
+.. _setting-max-nsec-cache-entries:
+
+``max-nsec-cache-entries``
+--------------------------
+
+-  Integer
+-  Default: 1000000
+
+Maximum number of entries in the NSEC interval cache. Set to 0 to disable the cache.
+
+To build an NSEC record for a NODATA or NXDOMAIN answer, PowerDNS asks the backend for the names before and after the queried name.
+With an SQL backend, that is two queries for every NSEC record.
+The NSEC interval cache keeps each answer, which covers every name between the two names, for :ref:`setting-negquery-cache-ttl` seconds, and builds the NSEC records for the other names in that interval from the cache.
+This keeps NODATA answers and floods of random names in signed zones from turning into backend queries.
+
+A name that is added to a zone can be left out of NSEC records for up to :ref:`setting-negquery-cache-ttl` seconds, as with the negative query cache.
+Names with a byte below or equal to the space character, or above 0x7e, in a label are not cached.
+The :ref:`stat-nsec-cache-hits` and :ref:`stat-nsec-cache-misses` counters show how often the cache was used.
+
 .. _setting-max-nsec3-iterations:
 
 ``max-nsec3-iterations``
