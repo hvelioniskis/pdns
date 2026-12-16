@@ -157,13 +157,13 @@ All counters that show the "number of X" count since the last startup of the dae
 
 alias-cache-hits
 ^^^^^^^^^^^^^^^^
-Number of signed ALIAS answers built from the ALIAS target cache, see :ref:`alias_and_dnssec`
+Number of ALIAS answers built from the ALIAS target cache, see :ref:`alias_target_cache`
 
 .. _stat-alias-cache-misses:
 
 alias-cache-misses
 ^^^^^^^^^^^^^^^^^^
-Number of signed ALIAS answers for which the ALIAS target had to be resolved, see :ref:`alias_and_dnssec`
+Number of ALIAS answers for which the ALIAS target cache had to query the resolver, see :ref:`alias_target_cache`
 
 .. _stat-backend-latency-ewma:
 

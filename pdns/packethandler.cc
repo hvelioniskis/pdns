@@ -77,6 +77,7 @@ PacketHandler::PacketHandler(Logr::log_t slog) :
   d_slog = slog;
   d_doDNAME=::arg().mustDo("dname-processing");
   d_doExpandALIAS = ::arg().mustDo("expand-alias");
+  d_aliasCacheUnsigned = ::arg().mustDo("alias-cache-unsigned") && ::arg().asNum("max-alias-cache-entries") > 0;
   d_doResolveAcrossZones = ::arg().mustDo("resolve-across-zones");
   d_logDNSDetails= ::arg().mustDo("log-dns-details");
 
@@ -2165,8 +2166,9 @@ bool PacketHandler::opcodeQueryInner2(DNSPacket& pkt, queryState &state, bool re
   }
 
   if(!haveAlias.empty() && (!weDone || pkt.qtype.getCode() == QType::ANY)) {
-    // DNSProxy answers from its own thread and never signs, so DNSSEC answers expand here (#3838)
-    if (!d_dnssec) {
+    // DNSProxy answers from its own thread and never signs, so DNSSEC answers expand here (#3838);
+    // unsigned ones too when alias-cache-unsigned, as the cache makes this faster than the single proxy thread
+    if (!d_dnssec && !d_aliasCacheUnsigned) {
       DLOG(SLOG(g_log<<Logger::Warning<<"Found nothing that matched for '"<<state.target<<"', but did get alias to '"<<haveAlias<<"', referring"<<endl,
                 d_slog->info(Logr::Warning, "Found nothing that matched, but got alias, referring", "query", Logging::Loggable(state.target), "alias", Logging::Loggable(haveAlias))));
       DP->completePacket(state.r, haveAlias, state.target, aliasScopeMask);
