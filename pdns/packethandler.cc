@@ -45,6 +45,7 @@
 #include "communicator.hh"
 #include "dnsproxy.hh"
 #include "stubresolver.hh"
+#include "lock.hh"
 #include "version.hh"
 #include "auth-main.hh"
 #include "trusted-notification-proxy.hh"
@@ -1373,36 +1374,162 @@ void PacketHandler::completeANYRecords(DNSPacket& p, std::unique_ptr<DNSPacket>&
   }
 }
 
-// Blocks this thread for the resolver round trip, like LUA records do.
+namespace
+{
+// ALIAS target answers shared by all distributor threads, so signed ALIAS answers only wait on the resolver on a miss
+struct ALIASCacheEntry
+{
+  vector<DNSZoneRecord> records;
+  time_t expires{0};
+  uint8_t scope{0};
+  bool failed{false};
+};
+
+struct ALIASCacheNode
+{
+  std::optional<ALIASCacheEntry> any; // valid for every client of this key
+  NetmaskTree<ALIASCacheEntry> scoped; // ECS answers with a non-zero scope, per client subnet
+};
+
+using ALIASCacheMap = std::unordered_map<std::string, ALIASCacheNode>;
+constexpr size_t s_aliasCacheShards = 64;
+constexpr size_t s_aliasCacheMaxSubnets = 4096;
+std::array<LockGuarded<ALIASCacheMap>, s_aliasCacheShards> s_aliasCache;
+
+std::string aliasCacheKey(const DNSName& target, uint16_t qtype, bool ecs)
+{
+  std::string key = target.toDNSStringLC();
+  key.append(reinterpret_cast<const char*>(&qtype), sizeof(qtype)); // NOLINT(cppcoreguidelines-pro-type-reinterpret-cast)
+  key.push_back(ecs ? '1' : '0');
+  return key;
+}
+
+LockGuarded<ALIASCacheMap>& aliasCacheShard(const std::string& key)
+{
+  return s_aliasCache.at(std::hash<std::string>{}(key) % s_aliasCacheShards);
+}
+
+bool aliasCacheGet(const std::string& key, const EDNSSubnetOpts* eso, time_t now, ALIASCacheEntry& out)
+{
+  auto map = aliasCacheShard(key).lock();
+  auto iter = map->find(key);
+  if (iter == map->end()) {
+    return false;
+  }
+  const auto& node = iter->second;
+  if (node.any && node.any->expires > now) {
+    out = *node.any;
+    return true;
+  }
+  if (eso != nullptr && !node.scoped.empty()) {
+    const auto* found = node.scoped.lookup(eso->getSource().getNetwork(), eso->getSourcePrefixLength());
+    if (found != nullptr && found->second.expires > now) {
+      out = found->second;
+      return true;
+    }
+  }
+  return false;
+}
+
+void aliasCachePurgeExpired(ALIASCacheMap& map, time_t now)
+{
+  for (auto iter = map.begin(); iter != map.end();) {
+    auto& node = iter->second;
+    if (node.any && node.any->expires <= now) {
+      node.any.reset();
+    }
+    vector<Netmask> expired;
+    for (const auto& entry : node.scoped) {
+      if (entry.second.expires <= now) {
+        expired.push_back(entry.first);
+      }
+    }
+    for (const auto& subnet : expired) {
+      node.scoped.erase(subnet);
+    }
+    iter = (!node.any && node.scoped.empty()) ? map.erase(iter) : std::next(iter);
+  }
+}
+
+void aliasCachePut(const std::string& key, const EDNSSubnetOpts* eso, time_t now, ALIASCacheEntry&& entry)
+{
+  static const size_t maxPerShard = std::max<size_t>(1, ::arg().asNum("max-cache-entries") / s_aliasCacheShards);
+  auto map = aliasCacheShard(key).lock();
+  if (map->size() >= maxPerShard) {
+    aliasCachePurgeExpired(*map, now);
+    if (map->size() >= maxPerShard) {
+      map->clear();
+    }
+  }
+  auto& node = (*map)[key];
+  if (eso == nullptr || entry.scope == 0) {
+    node.any = std::move(entry);
+    return;
+  }
+  if (node.scoped.size() >= s_aliasCacheMaxSubnets) {
+    node.scoped.clear();
+  }
+  Netmask subnet(eso->getSource().getNetwork(), std::min(entry.scope, eso->getSourcePrefixLength()));
+  node.scoped.insert_or_assign(subnet, entry);
+}
+}
+
+// A cache miss blocks this thread for the resolver round trip, like LUA records do.
 bool PacketHandler::synthesizeALIAS(const DNSPacket& pkt, const DNSName& name, const DNSName& target, uint32_t aliasTTL, uint8_t scopeMask, vector<DNSZoneRecord>& rrset)
 {
+  static AtomicCounter& cacheHits = *S.getPointer("alias-cache-hits");
+  static AtomicCounter& cacheMisses = *S.getPointer("alias-cache-misses");
+  static const auto negativeTTL = static_cast<time_t>(::arg().asNum("negquery-cache-ttl"));
   const uint16_t qtype = pkt.qtype.getCode();
   const EDNSSubnetOpts* eso = pkt.hasEDNSSubnet() ? &pkt.d_eso : nullptr;
+  const time_t now = time(nullptr);
 
   for (const uint16_t type : {QType::A, QType::AAAA}) {
     if (qtype != type && qtype != QType::ANY) {
       continue;
     }
-    vector<DNSZoneRecord> ips;
-    uint8_t resolverScope = 0;
-    int rcode = stubDoResolve(d_slog, target, type, ips, eso, eso != nullptr ? &resolverScope : nullptr);
-    if (rcode != RCode::NoError) {
-      SLOG(g_log << Logger::Error << "Error resolving for " << name << " ALIAS " << target << ", " << QType(type).toString() << "-record query returned " << RCode::to_s(rcode) << ", returning SERVFAIL" << endl,
-           d_slog->info(Logr::Error, "Error resolving ALIAS target, returning SERVFAIL", "alias", Logging::Loggable(name), "target", Logging::Loggable(target), "type", Logging::Loggable(QType(type)), "result", Logging::Loggable(RCode::to_s(rcode))));
+    const auto key = aliasCacheKey(target, type, eso != nullptr);
+    ALIASCacheEntry entry;
+    if (aliasCacheGet(key, eso, now, entry)) {
+      ++cacheHits;
+    }
+    else {
+      ++cacheMisses;
+      int rcode = stubDoResolve(d_slog, target, type, entry.records, eso, eso != nullptr ? &entry.scope : nullptr);
+      entry.failed = rcode != RCode::NoError;
+      if (entry.failed) {
+        SLOG(g_log << Logger::Error << "Error resolving for " << name << " ALIAS " << target << ", " << QType(type).toString() << "-record query returned " << RCode::to_s(rcode) << ", returning SERVFAIL" << endl,
+             d_slog->info(Logr::Error, "Error resolving ALIAS target, returning SERVFAIL", "alias", Logging::Loggable(name), "target", Logging::Loggable(target), "type", Logging::Loggable(QType(type)), "result", Logging::Loggable(RCode::to_s(rcode))));
+        entry.records.clear();
+      }
+      time_t ttl = negativeTTL;
+      if (!entry.records.empty()) {
+        ttl = std::numeric_limits<time_t>::max();
+        for (const auto& record : entry.records) {
+          ttl = std::min(ttl, static_cast<time_t>(record.dr.d_ttl));
+        }
+      }
+      entry.expires = now + ttl;
+      if (ttl > 0) {
+        aliasCachePut(key, eso, now, ALIASCacheEntry(entry));
+      }
+    }
+    if (entry.failed) {
       return false;
     }
-    if (ips.empty()) {
+    if (entry.records.empty()) {
       d_aliasNoDataName = name;
       d_aliasNoDataTypes.insert(type);
     }
-    for (auto& addr : ips) {
+    const auto ttlLeft = static_cast<uint32_t>(std::max<time_t>(0, entry.expires - now));
+    for (auto& addr : entry.records) {
       addr.dr.d_name = name;
       addr.dr.d_place = DNSResourceRecord::ANSWER;
-      addr.dr.d_ttl = std::min(addr.dr.d_ttl, aliasTTL);
-      // fixed original TTL: the RRSIG stays byte-identical while the resolver TTL counts down, so the signature cache hits
+      addr.dr.d_ttl = std::min({addr.dr.d_ttl, ttlLeft, aliasTTL});
+      // fixed original TTL: the RRSIG stays byte-identical while the TTL counts down, so the signature cache hits
       addr.signttl = static_cast<int>(aliasTTL);
       addr.domain_id = d_sd.domain_id;
-      addr.scopeMask = std::max(scopeMask, resolverScope);
+      addr.scopeMask = std::max(scopeMask, entry.scope);
       addr.auth = true;
       rrset.push_back(std::move(addr));
     }

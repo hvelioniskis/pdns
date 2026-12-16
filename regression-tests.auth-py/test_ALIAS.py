@@ -2,6 +2,7 @@
 
 from __future__ import print_function
 
+import ipaddress
 import threading
 import clientsubnetoption
 
@@ -13,6 +14,7 @@ from twisted.internet import reactor
 from authtests import AuthTest
 
 aliasUDPReactorRunning = False
+aliasQueryCount = {}
 
 
 class TestALIAS(AuthTest):
@@ -42,6 +44,8 @@ subnet.example.org.          3600 IN ALIAS subnet.example.com.
 subnetwrong.example.org.     3600 IN ALIAS subnetwrong.example.com.
 v4only.example.org.          3600 IN ALIAS v4only.example.com.
 v4only.example.org.          3600 IN TXT   "not an address"
+cached.example.org.          3600 IN ALIAS cached.example.com.
+cachedscoped.example.org.    3600 IN ALIAS cachedscoped.example.com.
         """,
     }
 
@@ -308,6 +312,31 @@ v4only.example.org.          3600 IN TXT   "not an address"
                 for sender in (self.sendUDPQuery, self.sendTCPQuery):
                     self.assertRcodeEqual(sender(query), dns.rcode.SERVFAIL)
 
+    def testCacheDNSSEC(self):
+        keys = self.getZoneKeys()
+        expected_a = dns.rrset.from_text("cached.example.org.", 0, dns.rdataclass.IN, "A", "192.0.2.5")
+        query = dns.message.make_query("cached.example.org", "A", use_edns=True, want_dnssec=True)
+        for _ in range(3):
+            res = self.sendUDPQuery(query)
+            self.assertSignedAnswer(res, expected_a, keys)
+            self.assertLessEqual(res.answer[0].ttl, 60)
+        self.assertEqual(aliasQueryCount.get(("cached.example.com.", dns.rdatatype.A)), 1)
+
+    def testCacheECSScopeDNSSEC(self):
+        keys = self.getZoneKeys()
+        expected_a = dns.rrset.from_text("cachedscoped.example.org.", 0, dns.rdataclass.IN, "A", "192.0.2.6")
+        countKey = ("cachedscoped.example.com.", dns.rdatatype.A)
+        # the first answer's /22 scope is 1.2.0.0/22: 1.2.1.0/24 is inside it, 1.2.4.0/24 is not
+        for subnet, expectedCount in (("1.2.3.0", 1), ("1.2.1.0", 1), ("1.2.4.0", 2)):
+            ecso = clientsubnetoption.ClientSubnetOption(subnet, 24)
+            query = dns.message.make_query(
+                "cachedscoped.example.org", "A", use_edns=True, want_dnssec=True, options=[ecso]
+            )
+            res = self.sendUDPQuery(query)
+            self.assertSignedAnswer(res, expected_a, keys)
+            self.assertEqual(res.options[0].scope, 22)
+            self.assertEqual(aliasQueryCount.get(countKey), expectedCount)
+
     def testECSDNSSEC(self):
         keys = self.getZoneKeys()
         expected_a = dns.rrset.from_text("subnet.example.org.", 0, dns.rdataclass.IN, "A", "192.0.2.1")
@@ -366,6 +395,17 @@ class AliasUDPResponder(DatagramProtocol):
                         "2600::" if do_ecs_wrong else "2001:db8:db6:db5::", 64, 48
                     )
                 response.use_edns(edns=True, options=[ecso])
+
+        aliasQueryCount[(name_text, question.rdtype)] = aliasQueryCount.get((name_text, question.rdtype), 0) + 1
+
+        if name_text == "cached.example.com." and question.rdtype == dns.rdatatype.A:
+            response.answer.append(dns.rrset.from_text(name, 60, dns.rdataclass.IN, "A", "192.0.2.5"))
+
+        if name_text == "cachedscoped.example.com." and question.rdtype == dns.rdatatype.A:
+            response.answer.append(dns.rrset.from_text(name, 60, dns.rdataclass.IN, "A", "192.0.2.6"))
+            source = request.options[0]
+            ecso = clientsubnetoption.ClientSubnetOption(str(ipaddress.ip_address(source.ip)), source.mask, 22)
+            response.use_edns(edns=True, options=[ecso])
 
         if name_text == "v4only.example.com.":
             response.set_rcode(dns.rcode.NOERROR)
