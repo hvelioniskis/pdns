@@ -24,6 +24,18 @@ means ``yes``.
 
 Allow 8 bit DNS queries.
 
+.. _setting-alias-cache-unsigned:
+
+``alias-cache-unsigned``
+------------------------
+
+-  Boolean
+-  Default: yes
+
+Build ALIAS answers without DNSSEC from the :ref:`ALIAS target cache <alias_target_cache>`.
+If disabled, these answers go through the DNS proxy, which queries the :ref:`setting-resolver` for every answer.
+Signed ALIAS answers always use the cache.
+
 .. _setting-allow-axfr-ips:
 
 ``allow-axfr-ips``
@@ -1200,7 +1212,7 @@ Turn on primary support. See :ref:`primary-operation`.
 -  Integer
 -  Default: 100000
 
-Maximum number of entries in the ALIAS target cache, which is used for signed ALIAS answers (see :ref:`alias_and_dnssec`).
+Maximum number of entries in the :ref:`ALIAS target cache <alias_target_cache>`.
 An entry is one ALIAS target and type, or one client subnet of it when the resolver returned an EDNS Client Subnet scope.
 Set to 0 to disable the cache.
 
