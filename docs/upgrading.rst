@@ -8,6 +8,16 @@ Please upgrade to the PowerDNS Authoritative Server 4.0.0 from 3.4.2+.
 See the `3.X <https://doc.powerdns.com/3/authoritative/upgrading/>`__
 upgrade notes if your version is older than 3.4.2.
 
+5.0.x with signed ALIAS answers
+-------------------------------
+
+ALIAS records in signed zones
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+For zones that are signed online, A, AAAA and ANY queries with the DO bit set for a name with an ALIAS record are now answered with signed records.
+Before, the answer was not signed, and validating resolvers returned SERVFAIL.
+To produce these answers, the thread that handles the query now waits for the :ref:`setting-resolver`, see :ref:`alias_and_dnssec`.
+
 4.9.0 to 5.0.0/master
 ---------------------
 
