@@ -81,7 +81,7 @@ Queries without the DO bit, and queries for zones that are not signed, are handl
 
 This has the following effects:
 
-* The answers from the :ref:`setting-resolver` are kept in an ALIAS target cache that all threads share, for the TTL of the answer. Empty answers and failed lookups are kept for :ref:`setting-negquery-cache-ttl` seconds. The cache holds at most :ref:`setting-max-cache-entries` targets. With EDNS Client Subnet, an answer with a non-zero scope is only reused for clients in that subnet.
+* The answers from the :ref:`setting-resolver` are kept in an ALIAS target cache that all threads share, for the TTL of the answer. Empty answers and failed lookups are kept for :ref:`setting-negquery-cache-ttl` seconds. The cache holds at most :ref:`setting-max-alias-cache-entries` entries. With EDNS Client Subnet, an answer with a non-zero scope is only reused for clients in that subnet.
 * On a cache miss, the thread answering the query waits for the resolver. A slow or unreachable resolver therefore holds up other queries handled by the same thread. Use a resolver that is close by, such as a Recursor on the same host.
 * The :ref:`stat-alias-cache-hits` and :ref:`stat-alias-cache-misses` counters show how often the cache was used.
 * The TTL of the synthesized records is the lower of the TTL of the ALIAS record and the TTL returned by the resolver. The original TTL in the RRSIG is the TTL of the ALIAS record, so the signature cache can be reused while the resolver's TTL counts down.

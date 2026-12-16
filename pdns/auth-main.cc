@@ -286,6 +286,7 @@ static void declareArguments()
   ::arg().set("setgid", "If set, change group id to this gid for more security") = "";
 
   ::arg().set("max-cache-entries", "Maximum number of entries in the query cache") = "1000000";
+  ::arg().set("max-alias-cache-entries", "Maximum number of entries in the ALIAS target cache, 0 disables it") = "100000";
   ::arg().set("max-packet-cache-entries", "Maximum number of entries in the packet cache") = "1000000";
   ::arg().set("max-signature-cache-entries", "Maximum number of signatures cache entries") = "";
   ::arg().set("max-ent-entries", "Maximum number of empty non-terminals in a zone") = "100000";

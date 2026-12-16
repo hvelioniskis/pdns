@@ -1425,9 +1425,15 @@ void aliasCachePurgeExpired(ALIASCacheMap& map, time_t now)
   }
 }
 
+size_t aliasCacheMaxEntries()
+{
+  static const auto maxEntries = static_cast<size_t>(::arg().asNum("max-alias-cache-entries"));
+  return maxEntries;
+}
+
 void aliasCachePut(const std::string& key, const EDNSSubnetOpts* eso, time_t now, ALIASCacheEntry&& entry)
 {
-  static const size_t maxPerShard = std::max<size_t>(1, ::arg().asNum("max-cache-entries") / s_aliasCacheShards);
+  static const size_t maxPerShard = std::max<size_t>(1, aliasCacheMaxEntries() / s_aliasCacheShards);
   auto map = aliasCacheShard(key).lock();
   if (map->size() >= maxPerShard) {
     aliasCachePurgeExpired(*map, now);
@@ -1464,7 +1470,7 @@ bool PacketHandler::synthesizeALIAS(const DNSPacket& pkt, const DNSName& name, c
     }
     const auto key = aliasCacheKey(target, type, eso != nullptr);
     ALIASCacheEntry entry;
-    if (aliasCacheGet(key, eso, now, entry)) {
+    if (aliasCacheMaxEntries() > 0 && aliasCacheGet(key, eso, now, entry)) {
       ++cacheHits;
     }
     else {
@@ -1483,7 +1489,7 @@ bool PacketHandler::synthesizeALIAS(const DNSPacket& pkt, const DNSName& name, c
         }
       }
       entry.expires = now + ttl;
-      if (ttl > 0) {
+      if (ttl > 0 && aliasCacheMaxEntries() > 0) {
         aliasCachePut(key, eso, now, ALIASCacheEntry(entry));
       }
     }
