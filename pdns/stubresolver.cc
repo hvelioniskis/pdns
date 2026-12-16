@@ -17,6 +17,7 @@
 #include "stubresolver.hh"
 #include "ednsoptions.hh"
 #include "ednssubnet.hh"
+#include "dnsrecords.hh"
 
 #define LOCAL_RESOLV_CONF_PATH "/etc/resolv.conf"
 // don't stat() for local resolv.conf more than once every INTERVAL secs.
@@ -107,7 +108,7 @@ void stubParseResolveConf(Logr::log_t slog)
 }
 
 // s_resolversForStub contains the ComboAddresses that are used to resolve the
-int stubDoResolve(Logr::log_t slog, const DNSName& qname, uint16_t qtype, vector<DNSZoneRecord>& ret, const EDNSSubnetOpts* d_eso)
+int stubDoResolve(Logr::log_t slog, const DNSName& qname, uint16_t qtype, vector<DNSZoneRecord>& ret, const EDNSSubnetOpts* d_eso, uint8_t* ecsScope)
 {
   // ensure resolver gets always configured
   if (!s_stubResolvConfigured) {
@@ -179,6 +180,17 @@ int stubDoResolve(Logr::log_t slog, const DNSName& qname, uint16_t qtype, vector
       MOADNSParser mdp(false, reply);
       if (mdp.d_header.rcode == RCode::ServFail) {
         continue;
+      }
+
+      if (ecsScope != nullptr) {
+        EDNSOpts edo;
+        EDNSSubnetOpts eso;
+        if (getEDNSOpts(mdp, &edo)) {
+          auto option = edo.getFirstOption(EDNSOptionCode::ECS);
+          if (option != edo.d_options.cend() && EDNSSubnetOpts::getFromString(option->second, &eso)) {
+            *ecsScope = eso.getScopePrefixLength();
+          }
+        }
       }
 
       for (const auto& answer : mdp.d_answers) {

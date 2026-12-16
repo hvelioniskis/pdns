@@ -1378,17 +1378,14 @@ bool PacketHandler::synthesizeALIAS(const DNSPacket& pkt, const DNSName& name, c
 {
   const uint16_t qtype = pkt.qtype.getCode();
   const EDNSSubnetOpts* eso = pkt.hasEDNSSubnet() ? &pkt.d_eso : nullptr;
-  if (eso != nullptr) {
-    // stubDoResolve() does not return the resolver's ECS scope, so scope to the client's whole source prefix
-    scopeMask = std::max(scopeMask, eso->getSourcePrefixLength());
-  }
 
   for (const uint16_t type : {QType::A, QType::AAAA}) {
     if (qtype != type && qtype != QType::ANY) {
       continue;
     }
     vector<DNSZoneRecord> ips;
-    int rcode = stubDoResolve(d_slog, target, type, ips, eso);
+    uint8_t resolverScope = 0;
+    int rcode = stubDoResolve(d_slog, target, type, ips, eso, eso != nullptr ? &resolverScope : nullptr);
     if (rcode != RCode::NoError) {
       SLOG(g_log << Logger::Error << "Error resolving for " << name << " ALIAS " << target << ", " << QType(type).toString() << "-record query returned " << RCode::to_s(rcode) << ", returning SERVFAIL" << endl,
            d_slog->info(Logr::Error, "Error resolving ALIAS target, returning SERVFAIL", "alias", Logging::Loggable(name), "target", Logging::Loggable(target), "type", Logging::Loggable(QType(type)), "result", Logging::Loggable(RCode::to_s(rcode))));
@@ -1405,7 +1402,7 @@ bool PacketHandler::synthesizeALIAS(const DNSPacket& pkt, const DNSName& name, c
       // fixed original TTL: the RRSIG stays byte-identical while the resolver TTL counts down, so the signature cache hits
       addr.signttl = static_cast<int>(aliasTTL);
       addr.domain_id = d_sd.domain_id;
-      addr.scopeMask = scopeMask;
+      addr.scopeMask = std::max(scopeMask, resolverScope);
       addr.auth = true;
       rrset.push_back(std::move(addr));
     }
