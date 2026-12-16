@@ -436,6 +436,8 @@ static void declareStats()
   S.declare("rd-queries", "Number of recursion desired questions");
   S.declare("recursion-unanswered", "Number of packets unanswered by configured recursor");
   S.declare("recursing-answers", "Number of recursive answers sent out");
+  S.declare("alias-cache-hits", "Number of signed ALIAS answers built from the ALIAS target cache");
+  S.declare("alias-cache-misses", "Number of signed ALIAS answers that had to query the resolver");
   S.declare("recursing-questions", "Number of questions sent to recursor");
   S.declare("corrupt-packets", "Number of corrupt packets received");
   S.declare("signatures", "Number of DNSSEC signatures made");

@@ -153,6 +153,18 @@ Counters
 
 All counters that show the "number of X" count since the last startup of the daemon.
 
+.. _stat-alias-cache-hits:
+
+alias-cache-hits
+^^^^^^^^^^^^^^^^
+Number of signed ALIAS answers built from the ALIAS target cache, see :ref:`alias_and_dnssec`
+
+.. _stat-alias-cache-misses:
+
+alias-cache-misses
+^^^^^^^^^^^^^^^^^^
+Number of signed ALIAS answers for which the ALIAS target had to be resolved, see :ref:`alias_and_dnssec`
+
 .. _stat-corrupt-packets:
 
 corrupt-packets
